@@ -20,6 +20,10 @@ class AppConfig {
   lazy val rrdpPort = getConfig.getInt("rrdp.port")
   lazy val rrdpRepositoryPath = getConfig.getString("locations.rrdp.repository.path")
   lazy val rrdpRepositoryUri = getConfig.getString("locations.rrdp.repository.uri")
+  lazy val precompressFilesGzipEnabled = 
+        if (getConfig.hasPath("precompress.files.gzip.enabled")) 
+          getConfig.getBoolean("precompress.files.gzip.enabled") 
+        else false
 
   lazy val publicationEntitySizeLimit = getConfig.getMemorySize("publication.max-entity-size").toBytes
 

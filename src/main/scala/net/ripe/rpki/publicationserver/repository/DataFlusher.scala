@@ -8,10 +8,12 @@ import net.ripe.rpki.publicationserver.util.Time
 import org.apache.pekko.actor.ActorSystem
 import scalikejdbc.DBSession
 
-import java.io.{FileOutputStream, OutputStream}
+import java.io.{FileInputStream, FileOutputStream, OutputStream, File}
 import java.net.URI
+import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.FileTime
 import java.nio.file.{Files, Path, Paths, StandardCopyOption}
+import java.util.zip.GZIPOutputStream
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.{Date, UUID}
@@ -93,6 +95,10 @@ class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthC
         writeRrdpSnapshot(sessionId, serial, _)
       }
 
+    if (conf.precompressFilesGzipEnabled) {
+      gzip(snapshotPath.resolve(snapshotFileName))
+    }
+
     val info = SnapshotInfo(version, snapshotFileName, snapshotHash, snapshotSize)
     pgStore.updateSnapshotInfo(info)
     (info, objectCounts)
@@ -105,6 +111,10 @@ class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthC
 
     val (deltaFileName, deltaHash, deltaSize, deltaCount) = withAtomicStream(deltaPath, fileNameSecret, deltaFileNameFromHmac, rrdpWriter.fileAttributes) {
       writeRrdpDelta(sessionId, serial, _)
+    }
+
+    if (conf.precompressFilesGzipEnabled) {
+      gzip(deltaPath.resolve(deltaFileName))
     }
 
     val deltaInfo = DeltaInfo(version, deltaFileName, deltaHash, deltaSize)
@@ -170,6 +180,21 @@ class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthC
       }
     }
     logger.info(s"Generated notification ${latestVersion.sessionId}/${latestVersion.serial}, took ${duration}ms")
+  }
+
+  def gzip(path: Path) = {        
+    val gzippedTmp = new File(path.toString + ".tmp.gz")
+    val gzipped = new File(path.toString + ".gz")
+    val in = new FileInputStream(path.toFile)
+    val out = new GZIPOutputStream(new FileOutputStream(gzippedTmp))    
+    try {      
+      in.transferTo(out)      
+      out.flush()
+      Files.move(gzippedTmp.toPath, gzipped.toPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)        
+    } finally {
+      out.close()
+      Files.deleteIfExists(gzippedTmp.toPath)
+    }    
   }
 
   // Write snapshot, i.e. the current state of the dataset into RRDP snapshot.xml file.
