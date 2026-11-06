@@ -184,13 +184,15 @@ class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthC
 
   def gzip(path: Path) = {        
     val gzippedTmp = new File(path.toString + ".tmp.gz")
-    val gzipped = new File(path.toString + ".gz")
+    val gzipped = Rrdp.gzipped(path).toFile
     val in = new FileInputStream(path.toFile)
     val out = new GZIPOutputStream(new FileOutputStream(gzippedTmp))    
     try {      
       in.transferTo(out)      
       out.flush()
-      Files.move(gzippedTmp.toPath, gzipped.toPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)        
+      Files.move(gzippedTmp.toPath, gzipped.toPath, 
+        StandardCopyOption.REPLACE_EXISTING, 
+        StandardCopyOption.ATOMIC_MOVE)        
     } finally {
       out.close()
       Files.deleteIfExists(gzippedTmp.toPath)
