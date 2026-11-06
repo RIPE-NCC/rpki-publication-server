@@ -8,11 +8,11 @@ object Rrdp {
   def deltaFileNameWithExtra(s: String) = s"delta-$s.xml"
   def snapshotFileNameWithExtra(s: String) = s"snapshot-$s.xml"
 
-  def isSnapshot(f: Path): Boolean = isSpecificXml(f, "snapshot")
-  def isDelta(f: Path): Boolean =  isSpecificXml(f, "delta")
+  def isSnapshot(f: Path): Boolean = isSpecificOrCompressedXml(f, "snapshot")
+  def isDelta(f: Path): Boolean =  isSpecificOrCompressedXml(f, "delta")
 
-  private def isSpecificXml(f: Path, prefix: String) = {
+  private def isSpecificOrCompressedXml(f: Path, prefix: String) = {
     val localName = f.getFileName.toString
-    localName.startsWith(prefix + "-") && localName.endsWith(".xml")
+    localName.startsWith(prefix + "-") && (localName.endsWith(".xml") || localName.endsWith(".xml.gz"))
   }
 }

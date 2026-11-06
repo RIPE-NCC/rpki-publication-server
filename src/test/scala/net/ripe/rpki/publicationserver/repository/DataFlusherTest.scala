@@ -792,13 +792,9 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
 
   private def verifySnapshotDoesntExist(sessionId: String, serial: Long) = {
     val path = sessionSerialDir(sessionId, serial)
-    def isSnapshotOrGzippedSnapshot(f: Path): Boolean = {
-      val name = f.getFileName.toString
-      Rrdp.isSnapshot(f) || name.startsWith("snapshot-") && name.endsWith("xml.gz")
-    }    
     if (path.toFile.exists()) {
       val snapshotFound = Files.list(path).
-        filter(isSnapshotOrGzippedSnapshot).
+        filter(Rrdp.isSnapshot).
         findFirst().
         isPresent
 
@@ -808,13 +804,9 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
 
   private def verifyDeltaDoesntExist(sessionId: String, serial: Long) = {
     val path = sessionSerialDir(sessionId, serial)
-    def isDeltaOrGzippedDelta(f: Path): Boolean = {
-      val name = f.getFileName.toString
-      Rrdp.isDelta(f) || name.startsWith("delta-") && name.endsWith("xml.gz")
-    }
     if (path.toFile.exists()) {
       val deltaFound = Files.list(path).
-        filter(isDeltaOrGzippedDelta).
+        filter(Rrdp.isDelta).
         findFirst().
         isPresent
 
