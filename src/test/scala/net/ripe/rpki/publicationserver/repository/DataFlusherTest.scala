@@ -14,7 +14,7 @@ import java.nio.file.attribute.FileTime
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
-import java.util.zip.GZIPInputStream
+import java.util.zip.{Deflater, GZIPInputStream}
 import scala.collection.immutable.SortedMap
 import scala.concurrent.duration._
 import scala.util.Using
@@ -42,7 +42,7 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
       override lazy val rrdpRepositoryPath = rrdpRootDir.toAbsolutePath.toString
       override lazy val unpublishedFileRetainPeriod = Duration(20, MILLISECONDS)
       override lazy val writeRrdp = writeRrdpFlag
-      override lazy val precompressFilesGzipEnabled = writeGzippedFiles
+      override lazy val gzipConfig = GzipConfig(enable = writeGzippedFiles, level = Deflater.BEST_COMPRESSION)
     }
     implicit val healthChecks: HealthChecks = new HealthChecks(conf)
     new DataFlusher(conf)
@@ -73,7 +73,7 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
     }
   }
 
-  test("Should write gzipped snapshot when precompressFilesGzipEnabled is set") {
+  test("Should write gzipped snapshot when gzip precompression is enabled") {
     val flusher = newFlusher(true, true)
     flusher.initFS()
 
@@ -216,7 +216,7 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
     }
   }
 
-  test("Should write gzipped deltas when precompressFilesGzipEnabled is set") {
+  test("Should write gzipped deltas when gzip precompression is enabled") {
     val flusher = newFlusher(true, true)
 
     val clientId = ClientId("client1")
@@ -246,6 +246,23 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
     }
   }
 
+  test("gzip should write a complete gzip file using the given compression level") {
+    val flusher = newFlusher()
+    val source = Files.createDirectories(rrdpRootDir.resolve("gzip-test")).resolve("snapshot-1.xml")
+    val content = ("<publish uri=\"rsync://host/repo/object.cer\">AAAA</publish>\n" * 10_000).getBytes(StandardCharsets.US_ASCII)
+    Files.write(source, content)
+
+    def gzippedSize(level: Int): Long = {
+      flusher.gzip(source, level)
+      Files.size(Rrdp.gzipped(source))
+    }
+
+    val uncompressed = gzippedSize(Deflater.NO_COMPRESSION)
+    val bestCompressed = gzippedSize(Deflater.BEST_COMPRESSION)
+
+    uncompressed should be > content.length.toLong
+    bestCompressed should be < uncompressed    
+  }
 
   test("Should not leave gzipped files behind when old snapshots and deltas are removed") {
     val flusher = newFlusher(writeGzippedFiles = true)

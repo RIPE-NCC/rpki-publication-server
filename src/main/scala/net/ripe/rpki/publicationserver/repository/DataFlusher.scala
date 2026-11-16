@@ -8,7 +8,7 @@ import net.ripe.rpki.publicationserver.util.Time
 import org.apache.pekko.actor.ActorSystem
 import scalikejdbc.DBSession
 
-import java.io.{FileInputStream, FileOutputStream, OutputStream, File}
+import java.io.{FileOutputStream, OutputStream}
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.FileTime
@@ -17,7 +17,13 @@ import java.util.zip.GZIPOutputStream
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.{Date, UUID}
+import scala.util.Using
 import scala.util.control.NonFatal
+
+// GZIPOutputStream has no constructor taking a compression level
+private class LeveledGzipOutputStream(out: OutputStream, level: Int) extends GZIPOutputStream(out) {
+  `def`.setLevel(level)
+}
 
 
 class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthChecks: HealthChecks)
@@ -95,8 +101,8 @@ class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthC
         writeRrdpSnapshot(sessionId, serial, _)
       }
 
-    if (conf.precompressFilesGzipEnabled) {
-      gzip(snapshotPath.resolve(snapshotFileName))
+    if (conf.gzipConfig.enable) {
+      gzip(snapshotPath.resolve(snapshotFileName), conf.gzipConfig.level)
     }
 
     val info = SnapshotInfo(version, snapshotFileName, snapshotHash, snapshotSize)
@@ -113,8 +119,8 @@ class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthC
       writeRrdpDelta(sessionId, serial, _)
     }
 
-    if (conf.precompressFilesGzipEnabled) {
-      gzip(deltaPath.resolve(deltaFileName))
+    if (conf.gzipConfig.enable) {
+      gzip(deltaPath.resolve(deltaFileName), conf.gzipConfig.level)
     }
 
     val deltaInfo = DeltaInfo(version, deltaFileName, deltaHash, deltaSize)
@@ -182,21 +188,20 @@ class DataFlusher(conf: AppConfig)(implicit val system: ActorSystem, val healthC
     logger.info(s"Generated notification ${latestVersion.sessionId}/${latestVersion.serial}, took ${duration}ms")
   }
 
-  def gzip(path: Path) = {        
-    val gzippedTmp = new File(path.toString + ".tmp.gz")
-    val gzipped = Rrdp.gzipped(path).toFile
-    val in = new FileInputStream(path.toFile)
-    val out = new GZIPOutputStream(new FileOutputStream(gzippedTmp))    
-    try {      
-      in.transferTo(out)      
-      out.flush()
-      Files.move(gzippedTmp.toPath, gzipped.toPath, 
-        StandardCopyOption.REPLACE_EXISTING, 
-        StandardCopyOption.ATOMIC_MOVE)        
+  def gzip(path: Path, level: Int): Unit = {
+    val gzippedTmp = Paths.get(path.toString + ".tmp.gz")
+    try {
+      Using.resources(Files.newInputStream(path), new LeveledGzipOutputStream(Files.newOutputStream(gzippedTmp), level)) {
+        (in, out) => in.transferTo(out)
+      }
+      // Move only after the gzip stream is closed: closing writes the gzip trailer,
+      // so a file moved before that would be published incomplete.
+      Files.move(gzippedTmp, Rrdp.gzipped(path),
+        StandardCopyOption.REPLACE_EXISTING,
+        StandardCopyOption.ATOMIC_MOVE)
     } finally {
-      out.close()
-      Files.deleteIfExists(gzippedTmp.toPath)
-    }    
+      Files.deleteIfExists(gzippedTmp)
+    }
   }
 
   // Write snapshot, i.e. the current state of the dataset into RRDP snapshot.xml file.
