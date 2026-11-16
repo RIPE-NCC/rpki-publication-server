@@ -13,7 +13,7 @@ import scala.util.{Failure, Success, Try}
  * Helper class which can be wired into clients while making sure that the config file is loaded only once.
  */
 class AppConfig {
-  def getConfig = AppConfig.config
+  def getConfig: Config = AppConfig.config
 
   private lazy val minimumSnapshotObjectsCount = getConfig.getInt("minimum.snapshot.objects.count")
   private lazy val minimumSnapshotObjectsCountEnabled = getConfig.getBoolean("minimum.snapshot.objects.enabled")
@@ -50,9 +50,9 @@ class AppConfig {
   def deltaUrl(deltaInfo: DeltaInfo) =
     s"$rrdpRepositoryUri/${deltaInfo.sessionId}/${deltaInfo.serial}/${deltaInfo.name}"
 
-  lazy val writeRrdp = isMode("rrdp")
+  lazy val writeRrdp: Boolean = isMode("rrdp")
 
-  def isMode(dataType: String) =
+  private def isMode(dataType: String) =
     Try(getConfig.getBoolean(s"publication.server.write-$dataType")) match {
       case Failure(_) => true
       case Success(data) => data
@@ -69,7 +69,6 @@ class AppConfig {
     TimeUnit.MILLISECONDS
   )
 
-  // Read the value at `path` with `extract` (e.g. `_.getString(_)`), or `default` if `path` is not set
   def getOr[T](path: String, extract: (Config, String) => T, default: => T): T = {
     val config = getConfig
     if (config.hasPath(path)) extract(config, path) else default
@@ -86,7 +85,7 @@ case class GzipConfig(enable: Boolean, level: Int) {
 object AppConfig {
   lazy val config: Config = ConfigFactory.systemEnvironmentOverrides().withFallback(ConfigFactory.load())
 
-  def validate(appConfig: AppConfig) = {
+  def validate(appConfig: AppConfig): AppConfig = {
     val minCountEnabled = Try(appConfig.minimumSnapshotObjectsCountEnabled).getOrElse(false)
     if (minCountEnabled) {
       Try(appConfig.minimumSnapshotObjectsCount) match {
