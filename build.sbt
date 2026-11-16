@@ -5,7 +5,7 @@ organization := "net.ripe"
 
 name := "rpki-publication-server"
 
-scalaVersion := "3.10.0"
+scalaVersion := "3.10.1"
 
 scalacOptions := Seq("-unchecked", "-deprecation", "-feature", "-encoding", "utf8")
 
@@ -53,15 +53,15 @@ libraryDependencies ++= {
     // "com.softwaremill.macwire" %% "macrosakka"             % macwire % "provided",
     "com.softwaremill.macwire" %% "util"                   % macwire % "provided",
     "com.softwaremill.macwire" %% "proxy"                  % macwire % "provided",
-    "com.google.guava"          % "guava"                  % "33.7.2-jre",
+    "com.google.guava"          % "guava"                  % "33.8.0-jre",
     "io.prometheus"             % "simpleclient"           % "0.16.0",
     "io.prometheus"             % "simpleclient_common"    % "0.16.0",
     "org.scala-lang.modules"   %% "scala-xml"              % "2.5.0",     
     "org.scalikejdbc"          %% "scalikejdbc"            % "4.3.5",
     "org.postgresql"            % "postgresql"             % "42.7.14",    
     "org.json4s"               %% "json4s-native"          % "4.0.7",     
-    "org.flywaydb"              % "flyway-core"            % "13.12.0",
-    "org.flywaydb"              % "flyway-database-postgresql" % "13.12.0",
+    "org.flywaydb"              % "flyway-core"            % "13.12.1",
+    "org.flywaydb"              % "flyway-database-postgresql" % "13.12.1",
     "org.scala-lang.modules"   %% "scala-parallel-collections" % "1.3.0"
   )
 }
