@@ -183,7 +183,7 @@ sonarqube-vulnerability-report:
 # - TARGET_TAG: tag used on the target host
 #
 .salt-container-deploy: &salt-container-deploy
-  image: docker-registry.ripe.net/swe/gitlab-ci/debian-deployenv@sha256:1d01551bae1d44788e9abad7fb9f9a23fba4cd3a54f197a190806fcfb0bc3912
+  image: docker-registry.ripe.net/swe/gitlab-ci/debian-deployenv@sha256:6c42badae38a4c5bc21b32590766798e1369cacf3bd92024b779da090b85b18f
   stage: deploy
   script:
     - if [ -z "${TARGET_CONTAINER}" ]; then echo "set TARGET_CONTAINER"; exit 2; fi
