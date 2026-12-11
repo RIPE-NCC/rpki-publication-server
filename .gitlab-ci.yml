@@ -96,7 +96,7 @@ build:
 docker-image:
   image: docker:29.10-cli@sha256:eade43d42d61395f3378ab33afb671f8f31cdc1429a525341911346348173c35
   services:
-    - docker:29.10-dind@sha256:637dfe00c0d4978768f4037864ecf8cb35f7a7ca6125f588fda21846f324141f
+    - docker:29.10-dind@sha256:4dda1d83098d4c558ba4699e172b396c85b8c1f93e2f7bd8ad58ab266d902b34
   stage: package
   needs: ["build"]
   before_script:
@@ -109,7 +109,7 @@ docker-image:
 release:latest:
   image: docker:29.10-cli@sha256:eade43d42d61395f3378ab33afb671f8f31cdc1429a525341911346348173c35
   services:
-    - docker:29.10-dind@sha256:637dfe00c0d4978768f4037864ecf8cb35f7a7ca6125f588fda21846f324141f
+    - docker:29.10-dind@sha256:4dda1d83098d4c558ba4699e172b396c85b8c1f93e2f7bd8ad58ab266d902b34
   stage: deploy
   needs: ["docker-image"]
   before_script:
