@@ -46,9 +46,9 @@ libraryDependencies ++= {
     // "org.apache.pekko"         %% "pekko-http2-support"    % pekkoHttp,
     "com.typesafe"             %% "ssl-config-core"        % "0.7.2",    
     "org.scalatest"            %% "scalatest"              % "3.2.20"  % "test",
-    "org.mockito"               % "mockito-core"           % "5.24.0"  % "test",
+    "org.mockito"               % "mockito-core"           % "5.25.0"  % "test",
     "com.fasterxml.woodstox"    % "woodstox-core"          % "7.3.0",     
-    "ch.qos.logback"            % "logback-classic"        % "1.6.6",     
+    "ch.qos.logback"            % "logback-classic"        % "1.6.8",     
     "com.softwaremill.macwire" %% "macros"                 % macwire % "provided",
     // "com.softwaremill.macwire" %% "macrosakka"             % macwire % "provided",
     "com.softwaremill.macwire" %% "util"                   % macwire % "provided",
@@ -58,10 +58,10 @@ libraryDependencies ++= {
     "io.prometheus"             % "simpleclient_common"    % "0.16.0",
     "org.scala-lang.modules"   %% "scala-xml"              % "2.5.0",     
     "org.scalikejdbc"          %% "scalikejdbc"            % "4.3.5",
-    "org.postgresql"            % "postgresql"             % "42.7.14",    
+    "org.postgresql"            % "postgresql"             % "42.7.15",    
     "org.json4s"               %% "json4s-native"          % "4.0.7",     
-    "org.flywaydb"              % "flyway-core"            % "13.12.1",
-    "org.flywaydb"              % "flyway-database-postgresql" % "13.12.1",
+    "org.flywaydb"              % "flyway-core"            % "13.14.0",
+    "org.flywaydb"              % "flyway-database-postgresql" % "13.14.0",
     "org.scala-lang.modules"   %% "scala-parallel-collections" % "1.3.0"
   )
 }
