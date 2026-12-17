@@ -183,7 +183,7 @@ sonarqube-vulnerability-report:
 # - TARGET_TAG: tag used on the target host
 #
 .salt-container-deploy: &salt-container-deploy
-  image: docker-registry.ripe.net/swe/gitlab-ci/debian-deployenv@sha256:bc01e9295ecc322d0bd9f86918adefe7b247e2a438f5eeb534e4d1b74d3f2178
+  image: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
   stage: deploy
   script:
     - if [ -z "${TARGET_CONTAINER}" ]; then echo "set TARGET_CONTAINER"; exit 2; fi
@@ -192,7 +192,8 @@ sonarqube-vulnerability-report:
     - if [ -z "${SALT_API_URL}" ]; then echo "set SALT_API_URL"; exit 2; fi
     - if [ -z "${TARGET_HOST}" ]; then echo "set TARGET_HOST"; exit 2; fi
     - if [ -z "${TARGET_TAG}" ]; then echo "set TARGET_TAG"; exit 2; fi
-
+    
+    - apk add curl jq docker-cli
     - echo "Logging into ${CI_REGISTRY}"
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
 

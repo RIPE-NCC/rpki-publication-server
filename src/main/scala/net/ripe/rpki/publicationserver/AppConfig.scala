@@ -5,6 +5,7 @@ import net.ripe.rpki.publicationserver.store.postgresql.{DeltaInfo, SnapshotInfo
 import org.apache.pekko.http.scaladsl.settings.ServerSettings
 
 import java.util.concurrent.TimeUnit
+import java.util.zip.Deflater
 import scala.concurrent.duration.{Duration, FiniteDuration}
 import scala.util.{Failure, Success, Try}
 
@@ -12,7 +13,7 @@ import scala.util.{Failure, Success, Try}
  * Helper class which can be wired into clients while making sure that the config file is loaded only once.
  */
 class AppConfig {
-  def getConfig = AppConfig.config
+  def getConfig: Config = AppConfig.config
 
   private lazy val minimumSnapshotObjectsCount = getConfig.getInt("minimum.snapshot.objects.count")
   private lazy val minimumSnapshotObjectsCountEnabled = getConfig.getBoolean("minimum.snapshot.objects.enabled")
@@ -20,12 +21,15 @@ class AppConfig {
   lazy val rrdpPort = getConfig.getInt("rrdp.port")
   lazy val rrdpRepositoryPath = getConfig.getString("locations.rrdp.repository.path")
   lazy val rrdpRepositoryUri = getConfig.getString("locations.rrdp.repository.uri")
+  lazy val gzipConfig: GzipConfig = GzipConfig(
+    enable = getOr("rrdp.precompression.gzip.enable", _.getBoolean(_), false),
+    level = getOr("rrdp.precompression.gzip.level", _.getInt(_), Deflater.DEFAULT_COMPRESSION))
 
   lazy val publicationEntitySizeLimit = getConfig.getMemorySize("publication.max-entity-size").toBytes
 
   lazy val unpublishedFileRetainPeriod = Duration(getConfig.getDuration("unpublished-file-retain-period", TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS)
   lazy val defaultTimeout = Duration(getConfig.getDuration("default.timeout", TimeUnit.MINUTES), TimeUnit.MINUTES)
-  lazy val serverAddress = if (getConfig.hasPath("server.address")) getConfig.getString("server.address") else "::0"
+  lazy val serverAddress = getOr("server.address", _.getString(_), "::0")
 
   lazy val publicationServerSettings = Some(ServerSettings(getConfig.getConfig("publication")
     .withFallback(ConfigFactory.defaultReference(getClass.getClassLoader))))
@@ -46,9 +50,9 @@ class AppConfig {
   def deltaUrl(deltaInfo: DeltaInfo) =
     s"$rrdpRepositoryUri/${deltaInfo.sessionId}/${deltaInfo.serial}/${deltaInfo.name}"
 
-  lazy val writeRrdp = isMode("rrdp")
+  lazy val writeRrdp: Boolean = isMode("rrdp")
 
-  def isMode(dataType: String) =
+  private def isMode(dataType: String) =
     Try(getConfig.getBoolean(s"publication.server.write-$dataType")) match {
       case Failure(_) => true
       case Success(data) => data
@@ -64,14 +68,24 @@ class AppConfig {
     ),
     TimeUnit.MILLISECONDS
   )
+
+  def getOr[T](path: String, extract: (Config, String) => T, default: => T): T = {
+    val config = getConfig
+    if (config.hasPath(path)) extract(config, path) else default
+  }
 }
 
 case class PgConfig(url: String, user: String, password: String)
 
+case class GzipConfig(enable: Boolean, level: Int) {
+  require(level == Deflater.DEFAULT_COMPRESSION || (level >= Deflater.NO_COMPRESSION && level <= Deflater.BEST_COMPRESSION),
+    s"rrdp.precompression.gzip.level must be between ${Deflater.NO_COMPRESSION} and ${Deflater.BEST_COMPRESSION} (or ${Deflater.DEFAULT_COMPRESSION} for the default), got $level")
+}
+
 object AppConfig {
   lazy val config: Config = ConfigFactory.systemEnvironmentOverrides().withFallback(ConfigFactory.load())
 
-  def validate(appConfig: AppConfig) = {
+  def validate(appConfig: AppConfig): AppConfig = {
     val minCountEnabled = Try(appConfig.minimumSnapshotObjectsCountEnabled).getOrElse(false)
     if (minCountEnabled) {
       Try(appConfig.minimumSnapshotObjectsCount) match {
@@ -83,6 +97,8 @@ object AppConfig {
           }
       }
     }
+    // Enforce validation of gzip config
+    appConfig.gzipConfig
     appConfig
   }
 }

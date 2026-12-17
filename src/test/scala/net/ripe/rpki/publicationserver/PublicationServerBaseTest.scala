@@ -19,7 +19,8 @@ import org.scalatest.matchers.should.Matchers
 
 import scala.concurrent.duration._
 import scala.io.Source
-import scala.util.Try
+import scala.jdk.CollectionConverters._
+import scala.util.{Try, Using}
 import scala.xml.Elem
 
 abstract class PublicationServerBaseTest extends AnyFunSuite with BeforeAndAfter with Matchers with TestLogSetup with ScalatestRouteTest {
@@ -128,6 +129,20 @@ abstract class PublicationServerBaseTest extends AnyFunSuite with BeforeAndAfter
   def checkFileAbsent(path: Path): Unit = {
     awaitCond(Files.notExists(path), max = waitTime)
   }
+
+  def filesUnder(root: Path): Seq[Path] =
+    if (Files.notExists(root)) Seq.empty
+    else Using.resource(Files.walk(root))(_.iterator().asScala.filter(Files.isRegularFile(_)).toList)
+
+  def gzippedFilesUnder(root: Path): Seq[Path] =
+    filesUnder(root).filter(_.getFileName.toString.endsWith(".gz"))
+
+  // A gzipped file is orphaned when the uncompressed file it was created from
+  // (same name without the ".gz" suffix) no longer exists.
+  def orphanedGzippedFiles(root: Path): Seq[Path] =
+    gzippedFilesUnder(root).filter { gz =>
+      Files.notExists(gz.resolveSibling(gz.getFileName.toString.stripSuffix(".gz")))
+    }
 
   def findSessionDir(path: Path): File = {
     val maybeFiles = Option(path.toFile.listFiles)

@@ -7,9 +7,17 @@ import net.ripe.rpki.publicationserver.model._
 import java.io.{FileInputStream, InputStreamReader}
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import net.ripe.rpki.publicationserver.Binaries.Bytes
+
 import java.nio.file.{Files, Path}
+import java.nio.file.attribute.FileTime
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.UUID
+import java.util.zip.{Deflater, GZIPInputStream}
 import scala.collection.immutable.SortedMap
 import scala.concurrent.duration._
+import scala.util.Using
 import scala.xml.XML
 
 class DataFlusherTest extends PublicationServerBaseTest with Hashing {
@@ -27,13 +35,14 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
     pgStore.clear()
   }
 
-  private def newFlusher(writeRrdpFlag: Boolean = true) = {
-    rrdpRootDir = Files.createTempDirectory("test_pub_server_rrdp_")
+  private def newFlusher(writeRrdpFlag: Boolean = true, writeGzippedFiles: Boolean = false, existingRootDir: Option[Path] = None) = {
+    rrdpRootDir = existingRootDir.getOrElse(Files.createTempDirectory("test_pub_server_rrdp_"))
     conf = new AppConfig() {
       override lazy val pgConfig = pgTestConfig
       override lazy val rrdpRepositoryPath = rrdpRootDir.toAbsolutePath.toString
       override lazy val unpublishedFileRetainPeriod = Duration(20, MILLISECONDS)
       override lazy val writeRrdp = writeRrdpFlag
+      override lazy val gzipConfig = GzipConfig(enable = writeGzippedFiles, level = Deflater.BEST_COMPRESSION)
     }
     implicit val healthChecks: HealthChecks = new HealthChecks(conf)
     new DataFlusher(conf)
@@ -55,7 +64,7 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
       </snapshot>"""
     }
 
-    verifyDeltaDoesntExist(sessionId, serial)
+    verifyDeltaDoesntExist(sessionId, serial)    
 
     verifyExpectedNotification {
       s"""<notification version="1" session_id="${sessionId}" serial="${serial}" xmlns="http://www.ripe.net/rpki/rrdp">
@@ -63,6 +72,31 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
           </notification>"""
     }
   }
+
+  test("Should write gzipped snapshot when gzip precompression is enabled") {
+    val flusher = newFlusher(true, true)
+    flusher.initFS()
+
+    waitForRrdpCleanup()
+
+    val (sessionId, serial) = verifySessionAndSerial
+    val (snapshotName, _) = parseNotification(sessionId, serial)
+
+    val snapshotContent = 
+      s"""<snapshot version="1" session_id="${sessionId}" serial="${serial}" xmlns="http://www.ripe.net/rpki/rrdp">
+      </snapshot>"""
+
+    val snapshotBytes = verifyExpectedGzippedSnapshot(sessionId, serial, snapshotName)(snapshotContent)      
+    verifyExpectedSnapshot(sessionId, serial, snapshotName)(snapshotContent)
+
+    verifyDeltaDoesntExist(sessionId, serial)
+
+    verifyExpectedNotification {
+      s"""<notification version="1" session_id="${sessionId}" serial="${serial}" xmlns="http://www.ripe.net/rpki/rrdp">
+            <snapshot uri="http://localhost:7788/${sessionId}/${serial}/$snapshotName" hash="${hashOf(snapshotBytes).toHex}"/>
+          </notification>"""
+    }
+  }  
 
   test("initFS function must be idempotent") {
     def verifyRrdpFiles(sessionId: String, serial: Long) = {
@@ -182,6 +216,184 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
     }
   }
 
+  test("Should write gzipped deltas when gzip precompression is enabled") {
+    val flusher = newFlusher(true, true)
+
+    val clientId = ClientId("client1")
+
+    val uri1 = new URI(urlPrefix1 + "/path1.cer")
+    val uri2 = new URI(urlPrefix2 + "/directory/path2.cer")
+    val (bytes1, base64_1) = TestBinaries.generateObject()
+    val (bytes2, base64_2) = TestBinaries.generateObject()
+
+    pgStore.applyChanges(QueryMessage(Seq(PublishQ(uri1, tag = None, hash = None, bytes1))), clientId)
+    flusher.initFS()
+    waitForRrdpCleanup()
+
+    pgStore.applyChanges(QueryMessage(Seq(PublishQ(uri2, tag = None, hash = None, bytes2))), clientId)
+    flusher.updateFS()
+    waitForRrdpCleanup()
+
+    val (sessionId, serial) = verifySessionAndSerial
+    val (snapshotName, deltaNames) = parseNotification(sessionId, serial)
+    
+    verifyDeltaDoesntExist(sessionId, serial - 1)
+
+    verifyExpectedGzippedDelta(sessionId, serial, deltaNames(serial)) {
+      s"""<delta version="1" session_id="${sessionId}" serial="${serial}" xmlns="http://www.ripe.net/rpki/rrdp">
+          <publish uri="${uri2}">${base64_2}</publish>
+      </delta>"""
+    }
+  }
+
+  test("gzip should write a complete gzip file using the given compression level") {
+    val flusher = newFlusher()
+    val source = Files.createDirectories(rrdpRootDir.resolve("gzip-test")).resolve("snapshot-1.xml")
+    val content = ("<publish uri=\"rsync://host/repo/object.cer\">AAAA</publish>\n" * 10_000).getBytes(StandardCharsets.US_ASCII)
+    Files.write(source, content)
+
+    def gzippedSize(level: Int): Long = {
+      flusher.gzip(source, level)
+      Files.size(Rrdp.gzipped(source))
+    }
+
+    val uncompressed = gzippedSize(Deflater.NO_COMPRESSION)
+    val bestCompressed = gzippedSize(Deflater.BEST_COMPRESSION)
+
+    uncompressed should be > content.length.toLong
+    bestCompressed should be < uncompressed    
+  }
+
+  test("Should not leave gzipped files behind when old snapshots and deltas are removed") {
+    val flusher = newFlusher(writeGzippedFiles = true)
+    flusher.initFS()
+    waitForRrdpCleanup()
+
+    val clientId = ClientId("client1")
+
+    // Same sizes as in "only two deltas because of the size": the oldest delta gets dropped
+    val objects = Seq(
+      (new URI(urlPrefix1 + "/path1.roa"), TestBinaries.generateObject(1000)._1),
+      (new URI(urlPrefix1 + "/q/path2.cer"), TestBinaries.generateObject(200)._1),
+      (new URI(urlPrefix2 + "/path3.crl"), TestBinaries.generateObject(100)._1))
+
+    val seenGzippedFiles = scala.collection.mutable.Set.from(gzippedFilesUnder(rrdpRootDir))
+    objects.foreach { case (uri, bytes) =>
+      pgStore.applyChanges(QueryMessage(Seq(PublishQ(uri, tag = None, hash = None, bytes))), clientId)
+      flusher.updateFS()
+      waitForRrdpCleanup()
+      seenGzippedFiles ++= gzippedFilesUnder(rrdpRootDir)
+    }
+
+    val (sessionId, serial) = verifySessionAndSerial
+    serial should be(4)
+
+    // Every snapshot and delta has been gzipped at some point
+    seenGzippedFiles.count(Rrdp.isSnapshot) should be(4)
+    seenGzippedFiles.count(Rrdp.isDelta) should be(3)
+
+    (1L until serial).foreach(s => verifySnapshotDoesntExist(sessionId, s))
+    verifyDeltaDoesntExist(sessionId, serial - 2)
+
+    // The only gzipped files left are the ones for the files referenced by notification.xml
+    gzippedFilesUnder(rrdpRootDir).toSet should be(referencedFiles(sessionId, serial).map(gzipped).toSet)
+    verifyEveryRrdpFileIsGzipped()
+    orphanedGzippedFiles(rrdpRootDir) shouldBe empty
+  }
+
+  test("Should not leave gzipped files behind when objects are published and withdrawn") {
+    val flusher = newFlusher(writeGzippedFiles = true)
+    val clientId = ClientId("client1")
+
+    val uri = new URI(urlPrefix1 + "/path1.cer")
+    val (bytes, _) = TestBinaries.generateObject(1000)
+
+    pgStore.applyChanges(QueryMessage(Seq(PublishQ(uri, tag = None, hash = None, bytes))), clientId)
+    flusher.initFS()
+    waitForRrdpCleanup()
+
+    pgStore.applyChanges(QueryMessage(Seq(WithdrawQ(uri, tag = None, hashOf(bytes)))), clientId)
+    flusher.updateFS()
+    waitForRrdpCleanup()
+
+    pgStore.applyChanges(QueryMessage(Seq(PublishQ(uri, tag = None, hash = None, bytes))), clientId)
+    flusher.updateFS()
+    waitForRrdpCleanup()
+
+    val (sessionId, serial) = verifySessionAndSerial
+    (1L until serial).foreach(s => verifySnapshotDoesntExist(sessionId, s))
+
+    gzippedFilesUnder(rrdpRootDir).toSet should be(referencedFiles(sessionId, serial).map(gzipped).toSet)
+    verifyEveryRrdpFileIsGzipped()
+    orphanedGzippedFiles(rrdpRootDir) shouldBe empty
+  }
+
+  test("initFS should remove gzipped files left from previous sessions") {
+    val flusher = newFlusher(writeGzippedFiles = true)
+
+    def createPreviousSession(mtime: FileTime): Path = {
+      val sessionDir = rrdpRootDir.resolve(UUID.randomUUID().toString)
+      (1L to 3L).foreach { s =>
+        val serialDir = Files.createDirectories(sessionDir.resolve(s.toString))
+        Seq(s"snapshot-$s.xml", s"snapshot-$s.xml.gz", s"delta-$s.xml", s"delta-$s.xml.gz").foreach { name =>
+          Files.setLastModifiedTime(Files.createFile(serialDir.resolve(name)), mtime)
+        }
+      }
+      sessionDir
+    }
+
+    // One session that is older than the retain period (removed straight away) and one
+    // that is newer (removed only after the retain period has passed).
+    val oldSession = createPreviousSession(FileTime.from(Instant.now().minus(1, ChronoUnit.HOURS)))
+    val recentSession = createPreviousSession(FileTime.from(Instant.now()))
+    assume(gzippedFilesUnder(oldSession).nonEmpty && gzippedFilesUnder(recentSession).nonEmpty)
+
+    flusher.initFS()
+    waitForRrdpCleanup()
+
+    val (sessionId, serial) = verifySessionAndSerial
+    Files.exists(oldSession) should be(false)
+    Files.exists(recentSession) should be(false)
+
+    gzippedFilesUnder(rrdpRootDir).toSet should be(referencedFiles(sessionId, serial).map(gzipped).toSet)
+    orphanedGzippedFiles(rrdpRootDir) shouldBe empty
+  }
+
+  test("Should remove previously gzipped files after gzipping has been disabled") {
+    val clientId = ClientId("client1")
+    val objects = Seq(
+      (new URI(urlPrefix1 + "/path1.roa"), TestBinaries.generateObject(1000)._1),
+      (new URI(urlPrefix1 + "/q/path2.cer"), TestBinaries.generateObject(200)._1),
+      (new URI(urlPrefix2 + "/path3.crl"), TestBinaries.generateObject(100)._1),
+      (new URI(urlPrefix2 + "/path4.crl"), TestBinaries.generateObject(100)._1))
+
+    def publish(flusher: DataFlusher, obj: (URI, Bytes)) = {
+      pgStore.applyChanges(QueryMessage(Seq(PublishQ(obj._1, tag = None, hash = None, obj._2))), clientId)
+      flusher.updateFS()
+      waitForRrdpCleanup()
+    }
+
+    val gzippingFlusher = newFlusher(writeGzippedFiles = true)
+    gzippingFlusher.initFS()
+    waitForRrdpCleanup()
+    publish(gzippingFlusher, objects(0))
+    val (gzSessionId, gzSerial) = verifySessionAndSerial
+    assume(gzippedFilesUnder(sessionSerialDir(gzSessionId, gzSerial)).nonEmpty)
+
+    // "Restart" with gzipping disabled, using the same repository directory
+    val plainFlusher = newFlusher(writeGzippedFiles = false, existingRootDir = Some(rrdpRootDir))
+    plainFlusher.initFS()
+    waitForRrdpCleanup()
+    objects.drop(1).foreach(publish(plainFlusher, _))
+
+    val (sessionId, serial) = verifySessionAndSerial
+    (1L until serial).foreach(s => verifySnapshotDoesntExist(sessionId, s))
+
+    // Gzipped files may only remain next to files that are still referenced
+    val referenced = referencedFiles(sessionId, serial).map(gzipped).toSet
+    gzippedFilesUnder(rrdpRootDir).filterNot(referenced.contains) shouldBe empty
+    orphanedGzippedFiles(rrdpRootDir) shouldBe empty
+  }
 
   test("Should initialise an RRDP repository with a few objects published twice, two deltas are published") {
     val flusher = newFlusher()
@@ -675,24 +887,44 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
     }
   }
 
-  private def verifyExpectedSnapshot(sessionId: String, serial: Long, filename: String)(expected: String): Array[Byte] = {
-    val snapshotFile = sessionSerialDir(sessionId, serial).resolve(filename)
-    val bytes = Files.readAllBytes(snapshotFile)
-    val generatedSnapshot = new String(bytes, StandardCharsets.US_ASCII)
-    trim(generatedSnapshot) should be(trim(expected))
-    bytes
+  private def verifyExpectedSnapshot(sessionId: String, serial: Long, filename: String)(expected: String): Array[Byte] =
+    verifyExpectedContent(Files.readAllBytes(sessionSerialDir(sessionId, serial).resolve(filename)), expected)
+
+  private def verifyExpectedDelta(sessionId: String, serial: Long, filename: String)(expected: String): Array[Byte] =
+    verifyExpectedSnapshot(sessionId, serial, filename)(expected)
+
+  private def verifyExpectedGzippedSnapshot(sessionId: String, serial: Long, filename: String)(expected: String): Array[Byte] = {
+    val gzippedFile = sessionSerialDir(sessionId, serial).resolve(filename + ".gz")
+    val bytes = Using.resource(new GZIPInputStream(Files.newInputStream(gzippedFile)))(_.readAllBytes())
+    verifyExpectedContent(bytes, expected)
   }
 
-  private def verifyExpectedDelta(sessionId: String, serial: Long, filename: String)(expected: String) = {
-    val deltaFile = sessionSerialDir(sessionId, serial).resolve(filename)
-    val bytes = Files.readAllBytes(deltaFile)
-    val generatedDelta = new String(bytes, StandardCharsets.US_ASCII)
-    trim(generatedDelta) should be(trim(expected))
+  private def verifyExpectedGzippedDelta(sessionId: String, serial: Long, filename: String)(expected: String): Array[Byte] = {
+    verifyExpectedGzippedSnapshot(sessionId, serial, filename)(expected)
+  }  
+
+  private def verifyExpectedContent(bytes: Array[Byte], expected: String): Array[Byte] = {
+    trim(new String(bytes, StandardCharsets.US_ASCII)) should be(trim(expected))
     bytes
   }
 
   def sessionSerialDir(sessionId: String, serial: Long) =
     rrdpRootDir.resolve(sessionId).resolve(serial.toString)
+
+  private def gzipped(file: Path): Path = file.resolveSibling(file.getFileName.toString + ".gz")
+
+  // Snapshot and delta files referenced by the current notification.xml
+  private def referencedFiles(sessionId: String, serial: Long): Seq[Path] = {
+    val (snapshotName, deltaNames) = parseNotification(sessionId, serial)
+    sessionSerialDir(sessionId, serial).resolve(snapshotName) +:
+      deltaNames.toSeq.map { case (s, name) => sessionSerialDir(sessionId, s).resolve(name) }
+  }
+
+  private def verifyEveryRrdpFileIsGzipped() = {
+    filesUnder(rrdpRootDir)
+      .filter(f => f.getFileName.toString.endsWith(".xml") && (Rrdp.isSnapshot(f) || Rrdp.isDelta(f)))
+      .filter(f => Files.notExists(gzipped(f))) shouldBe empty
+  }
 
   private def verifyNoCurrentSession = {
     pgStore.inRepeatableReadTx { implicit session =>
@@ -750,5 +982,6 @@ class DataFlusherTest extends PublicationServerBaseTest with Hashing {
       deltaFound should be(false)
     }
   }
+
 
 }

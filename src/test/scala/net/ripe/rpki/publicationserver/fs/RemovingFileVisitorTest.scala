@@ -1,6 +1,7 @@
 package net.ripe.rpki.publicationserver.fs
 
-import java.nio.file.{FileVisitResult, Files, Path, Paths}
+import java.nio.file.{AccessDeniedException, FileVisitResult, Files, NoSuchFileException, Path, Paths}
+import java.util.UUID
 import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import net.ripe.rpki.publicationserver.PublicationServerBaseTest
 import net.ripe.rpki.publicationserver.fs.RrdpRepositoryWriter.snapshotToDelete
@@ -64,6 +65,94 @@ class RemovingFileVisitorTest extends PublicationServerBaseTest {
     Files.exists(file) should be(true)
   }
 
+
+  test("snapshotToDelete should select both the old snapshot and its gzipped version") {
+    val serialDir = Files.createDirectory(tempDirectory.resolve("1"))
+    val xml = Files.createFile(serialDir.resolve("snapshot-abc.xml"))
+    val gz = Files.createFile(serialDir.resolve("snapshot-abc.xml.gz"))
+
+    snapshotToDelete(timestampAfter(xml), latestSerial = 2)(xml) should be(true)
+    snapshotToDelete(timestampAfter(gz), latestSerial = 2)(gz) should be(true)
+  }
+
+  test("snapshotToDelete should keep the gzipped snapshot of the latest serial") {
+    val serialDir = Files.createDirectory(tempDirectory.resolve("2"))
+    val xml = Files.createFile(serialDir.resolve("snapshot-abc.xml"))
+    val gz = Files.createFile(serialDir.resolve("snapshot-abc.xml.gz"))
+
+    snapshotToDelete(timestampAfter(xml), latestSerial = 2)(xml) should be(false)
+    snapshotToDelete(timestampAfter(gz), latestSerial = 2)(gz) should be(false)
+  }
+
+  test("RemovingFileVisitor should remove the old gzipped snapshot") {
+    val serialDir = Files.createDirectory(tempDirectory.resolve("1"))
+    val xml = Files.createFile(serialDir.resolve("snapshot-abc.xml"))
+    val gz = Files.createFile(serialDir.resolve("snapshot-abc.xml.gz"))
+    val timestamp = timestampAfter(gz)
+
+    Files.walkFileTree(serialDir, new RemovingFileVisitor(snapshotToDelete(timestamp, latestSerial = 2)))
+
+    Files.exists(xml) should be(false)
+    Files.exists(gz) should be(false)
+  }
+
+  test("RemovingFileVisitor should remove the gzipped version together with the selected file") {
+    val dir = tempDirectory
+    val xml = Files.createFile(dir.resolve("snapshot-abc.xml"))
+    val gz = Files.createFile(dir.resolve("snapshot-abc.xml.gz"))
+
+    // Only the .xml is selected; the .gz must go with it anyway
+    val subject = new RemovingFileVisitor(_.getFileName.toString.endsWith(".xml"))
+    subject.visitFile(xml, Files.readAttributes(xml, classOf[BasicFileAttributes])) should be(FileVisitResult.CONTINUE)
+
+    Files.exists(xml) should be(false)
+    Files.exists(gz) should be(false)
+  }
+
+  test("RemovingFileVisitor should not remove the uncompressed file when removing a gzipped one") {
+    val dir = tempDirectory
+    val xml = Files.createFile(dir.resolve("snapshot-abc.xml"))
+    val gz = Files.createFile(dir.resolve("snapshot-abc.xml.gz"))
+
+    Files.walkFileTree(dir, new RemovingFileVisitor(_.getFileName.toString.endsWith(".gz")))
+
+    Files.exists(xml) should be(true)
+    Files.exists(gz) should be(false)
+  }
+
+  test("RemoveAllVisitorExceptOneSession should remove the gzipped version together with the file") {
+    val dir = tempDirectory
+    val xml = Files.createFile(dir.resolve("snapshot-abc.xml"))
+    val gz = Files.createFile(dir.resolve("snapshot-abc.xml.gz"))
+
+    val subject = new RemoveAllVisitorExceptOneSession(UUID.randomUUID().toString, timestampAfter(gz))
+    subject.visitFile(xml, Files.readAttributes(xml, classOf[BasicFileAttributes])) should be(FileVisitResult.CONTINUE)
+
+    Files.exists(xml) should be(false)
+    Files.exists(gz) should be(false)
+  }
+
+  test("isModifiedBefore should use the modification time of the uncompressed file for a gzipped file") {
+    val dir = tempDirectory
+    val xml = Files.createFile(dir.resolve("snapshot-abc.xml"))
+    val gz = Files.createFile(dir.resolve("snapshot-abc.xml.gz"))
+    val now = System.currentTimeMillis()
+    Files.setLastModifiedTime(xml, FileTime.fromMillis(now - 10_000))
+    Files.setLastModifiedTime(gz, FileTime.fromMillis(now - 9_000))
+    val between = FileTime.fromMillis(now - 9_500)
+
+    FSUtil.isModifiedBefore(gz, between) should be(true)
+    FSUtil.isModifiedBefore(xml, between) should be(true)
+  }
+
+  test("isModifiedBefore should use the own modification time for an orphaned gzipped file") {
+    val gz = Files.createFile(tempDirectory.resolve("snapshot-abc.xml.gz"))
+    val now = System.currentTimeMillis()
+    Files.setLastModifiedTime(gz, FileTime.fromMillis(now - 9_000))
+
+    FSUtil.isModifiedBefore(gz, FileTime.fromMillis(now - 9_500)) should be(false)
+    FSUtil.isModifiedBefore(gz, FileTime.fromMillis(now - 8_500)) should be(true)
+  }
 
   def timestampAfter(file: Path): FileTime = {
     FileTime.from(Files.getLastModifiedTime(file).toInstant.plusSeconds(10))
